@@ -111,10 +111,90 @@ function getMarketStatus() {
   }
 }
 
-// Fetch historical data for charts (last 7 days of daily data)
-// Note: This requires a paid Finnhub plan. Free tier returns 403.
-// We'll gracefully handle this and skip charts if unavailable.
-async function fetchHistoricalData(ticker) {
+// Chart history (last 7 days of daily closes).
+//
+// Primary source: Yahoo Finance's public chart endpoint. It needs no API key and works
+// on weekends / after hours. It is unofficial, so it could change or rate-limit; if it
+// fails we fall back to Finnhub's candle endpoint, which only works on paid plans.
+//
+// Results are cached per ticker: the dashboard refreshes every few seconds but daily
+// candles barely change, so this avoids hammering either API.
+const HISTORY_TTL_MS = 30 * 60 * 1000 // keep a good result for 30 minutes
+const HISTORY_RETRY_MS = 5 * 60 * 1000 // retry a failed lookup after 5 minutes
+const historyCache = new Map() // ticker -> { expires, promise }
+
+function fetchHistoricalData(ticker) {
+  const hit = historyCache.get(ticker)
+  if (hit && hit.expires > Date.now()) {
+    return hit.promise
+  }
+
+  const promise = loadHistoricalData(ticker)
+  const entry = { expires: Date.now() + HISTORY_TTL_MS, promise }
+  historyCache.set(ticker, entry)
+  promise.then(data => {
+    if (!data) entry.expires = Date.now() + HISTORY_RETRY_MS
+  })
+  return promise
+}
+
+async function loadHistoricalData(ticker) {
+  const fromYahoo = await fetchHistoryFromYahoo(ticker)
+  if (fromYahoo) return fromYahoo
+  return fetchHistoryFromFinnhub(ticker)
+}
+
+async function fetchHistoryFromYahoo(ticker) {
+  try {
+    const symbol = encodeURIComponent(ticker.replace('.', '-')) // Yahoo writes BRK.B as BRK-B
+    const response = await axios.get(
+      `https://query1.finance.yahoo.com/v8/finance/chart/${symbol}?range=7d&interval=1d`,
+      {
+        timeout: 8000,
+        headers: { 'User-Agent': 'Mozilla/5.0' }, // Yahoo rejects requests without one
+        validateStatus: status => status < 500,
+      },
+    )
+
+    const result = response.data?.chart?.result?.[0]
+    const timestamps = result?.timestamp
+    const quote = result?.indicators?.quote?.[0]
+    if (response.status !== 200 || !timestamps || !quote?.close) {
+      return null
+    }
+
+    // Closes can contain nulls (e.g. holidays); drop those points
+    const points = []
+    timestamps.forEach((t, i) => {
+      if (quote.close[i] != null) {
+        points.push({
+          timestamp: t * 1000, // seconds -> milliseconds
+          price: Math.round(quote.close[i] * 100) / 100,
+          volume: quote.volume?.[i] ?? 0,
+        })
+      }
+    })
+
+    // A line needs at least two points
+    if (points.length < 2) return null
+
+    return {
+      timestamps: points.map(p => p.timestamp),
+      prices: points.map(p => p.price),
+      volumes: points.map(p => p.volume),
+    }
+  } catch (error) {
+    console.error(
+      `Error fetching Yahoo history for ${ticker}:`,
+      error.message,
+    )
+    return null
+  }
+}
+
+// Fallback: Finnhub candles. Requires a paid Finnhub plan (free tier returns 403)
+// and only runs while the market is open.
+async function fetchHistoryFromFinnhub(ticker) {
   try {
     const apiKey = process.env.FINNHUB_API_KEY
     if (!apiKey) {
