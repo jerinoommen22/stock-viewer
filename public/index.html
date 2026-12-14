@@ -1,60 +1,89 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="tv-scale">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#0b0f14">
     <title>Stock Viewer</title>
     <link rel="stylesheet" href="/css/styles.css">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 </head>
 <body>
+    <div class="app-bg"></div>
     <div class="container">
         <!-- Header -->
         <header class="header">
             <div class="header-left">
-                <div class="logo">Stock Viewer</div>
-                <div id="market-status" class="market-status"></div>
+                <div class="brand">
+                    <div class="brand-mark" aria-hidden="true">
+                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none"><path d="M4 16l5-6 4 4 7-9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M14 5h6v6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    </div>
+                    <div>
+                        <div class="logo">Stock Viewer</div>
+                        <div class="logo-sub">Live market dashboard</div>
+                    </div>
+                </div>
+                <div id="market-status" class="market-status">Checking market...</div>
             </div>
             <div class="header-center">
-                <div id="date-time" class="date-time"></div>
+                <div id="date-time" class="date-time" role="timer" aria-label="Current date and time"></div>
             </div>
             <div class="header-right">
                 <div id="weather" class="weather">
-                    <div class="weather-icon">
-                        <img id="weather-icon-img" src="" alt="">
-                    </div>
+                    <div class="weather-icon" aria-hidden="true"></div>
                     <div class="weather-info">
                         <div id="weather-temp" class="weather-temp">--°</div>
-                        <div id="weather-condition" class="weather-condition">Loading...</div>
+                        <div id="weather-condition" class="weather-condition">Loading weather...</div>
                     </div>
                 </div>
-                <a href="/config.html" class="config-btn">⚙️</a>
+                <a href="/config.html" class="config-btn" aria-label="Open settings" title="Settings">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z" stroke="currentColor" stroke-width="1.8"/><path d="M19 12a7 7 0 0 0-.1-1l2.1-1.6-1.8-3.1-2.5 1a7.2 7.2 0 0 0-1.7-1l-.4-2.7h-3.6l-.4 2.7c-.6.2-1.2.6-1.7 1l-2.5-1-1.8 3.1L5.1 11a7 7 0 0 0 0 2l-2.1 1.6 1.8 3.1 2.5-1c.5.4 1.1.8 1.7 1l.4 2.7h3.6l.4-2.7c.6-.2 1.2-.6 1.7-1l2.5 1 1.8-3.1L18.9 13c.1-.3.1-.7.1-1Z" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </a>
             </div>
         </header>
 
+        <!-- Summary / status strip -->
+        <section class="summary-strip" aria-label="Dashboard status">
+            <div class="summary-item">
+                <span class="summary-label">Tracked stocks</span>
+                <span id="stock-count" class="summary-value">0</span>
+            </div>
+            <div class="summary-divider"></div>
+            <div class="summary-item">
+                <span class="summary-label">Last update</span>
+                <span id="last-updated" class="summary-value">Waiting for data...</span>
+            </div>
+            <div class="summary-divider"></div>
+            <div class="summary-item summary-item-grow">
+                <span class="summary-label">Overview</span>
+                <span id="market-summary" class="summary-value summary-value-muted">Prices refresh automatically</span>
+            </div>
+        </section>
+
         <!-- Market Closed Banner -->
         <div id="market-closed-banner" class="market-closed-banner hidden">
-            <span class="banner-icon">🔔</span>
-            <span>Market is currently closed</span>
+            <span class="banner-icon" aria-hidden="true">●</span>
+            <span>Market is closed. Showing the latest available quotes.</span>
         </div>
 
         <!-- Loading State -->
         <div id="loading" class="loading">
             <div class="spinner"></div>
-            <p>Loading stock data...</p>
+            <p class="loading-title">Loading market data</p>
+            <p class="loading-sub">Fetching quotes, charts, and weather...</p>
         </div>
 
         <!-- Stocks Grid -->
-        <main id="stocks-grid" class="stocks-grid">
+        <main id="stocks-grid" class="stocks-grid" aria-live="polite">
             <!-- Stock cards will be inserted here dynamically -->
         </main>
 
         <!-- Connection Status -->
         <div id="connection-status" class="connection-status hidden">
             <span class="status-dot"></span>
-            <span>Reconnecting...</span>
+            <span>Reconnecting to live updates...</span>
         </div>
     </div>
 

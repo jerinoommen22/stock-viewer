@@ -8,9 +8,12 @@ const marketStatus = document.getElementById('market-status');
 const dateTime = document.getElementById('date-time');
 const weatherTemp = document.getElementById('weather-temp');
 const weatherCondition = document.getElementById('weather-condition');
-const weatherIconImg = document.getElementById('weather-icon-img');
+const weatherIconEl = document.querySelector('.weather-icon');
 const marketClosedBanner = document.getElementById('market-closed-banner');
 const connectionStatus = document.getElementById('connection-status');
+const stockCountEl = document.getElementById('stock-count');
+const lastUpdatedEl = document.getElementById('last-updated');
+const marketSummaryEl = document.getElementById('market-summary');
 
 // Spotify Player Elements (removed - no UI on dashboard)
 
@@ -56,8 +59,8 @@ function formatPercentage(num) {
 
 // Format change value with sign
 function formatChange(change) {
-    const formatted = parseFloat(change).toFixed(2);
-    return change >= 0 ? `+$${formatted}` : `-$${Math.abs(formatted)}`;
+    const formatted = Math.abs(parseFloat(change)).toFixed(2);
+    return change >= 0 ? `+$${formatted}` : `-$${formatted}`;
 }
 
 // Format percent change with sign
@@ -80,47 +83,107 @@ function getCardClass(change) {
     return 'neutral';
 }
 
+function getChangeLabel(change) {
+    if (change > 0) return 'Up today';
+    if (change < 0) return 'Down today';
+    return 'Flat';
+}
+
+function formatTimestamp(date = new Date()) {
+    return date.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true });
+}
+
+function updateSummary(stocks) {
+    if (stockCountEl) stockCountEl.textContent = String(stocks.length);
+    if (lastUpdatedEl) lastUpdatedEl.textContent = formatTimestamp();
+    if (!marketSummaryEl) return;
+    if (!stocks.length) {
+        marketSummaryEl.textContent = 'Add tickers in settings to get started';
+        return;
+    }
+    const loaded = stocks.filter(s => !isErrored(s));
+    const up = loaded.filter(s => s.change > 0).length;
+    const down = loaded.filter(s => s.change < 0).length;
+    const flat = loaded.length - up - down;
+    const unavailable = stocks.length - loaded.length;
+    const parts = [`<span class="up">${up} up</span>`, `<span class="down">${down} down</span>`];
+    if (flat) parts.push(`<span class="flat">${flat} flat</span>`);
+    if (unavailable) parts.push(`<span class="flat">${unavailable} unavailable</span>`);
+    marketSummaryEl.innerHTML = parts.join('<span class="sep">·</span>');
+}
+
+function renderEmptyState() {
+    stocksGrid.setAttribute('data-count', '0');
+    stocksGrid.removeAttribute('data-layout');
+    stocksGrid.innerHTML = `
+        <div class="empty-state">
+            <div class="empty-icon" aria-hidden="true">
+                <svg width="26" height="26" viewBox="0 0 24 24" fill="none"><path d="M4 16l5-6 4 4 7-9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M14 5h6v6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </div>
+            <h2>No stocks configured</h2>
+            <p>Add a few tickers to turn this screen into a live market dashboard.</p>
+            <a class="btn btn-primary" href="/config.html">Open settings</a>
+        </div>`;
+}
+
+// Chart colours match the card accents
+const CHART_COLORS = {
+    up:   { line: '#22c55e', fill: 'rgba(34, 197, 94, 0.22)' },
+    down: { line: '#f87171', fill: 'rgba(248, 113, 113, 0.20)' },
+};
+
+// Chart text scales with the rest of the TV layout (root font size)
+function chartFontSize() {
+    const root = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    return Math.round(root * 0.7);
+}
+
+function chartLabels(history) {
+    return history.timestamps.map(t => new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }));
+}
+
+function isUptrend(prices) {
+    return prices[prices.length - 1] >= prices[0];
+}
+
 // Create chart for a stock
 function createChart(canvas, stock) {
-    const ctx = canvas.getContext('2d');
-    
-    // Get history data
     const history = stock.history;
     if (!history || !history.prices || history.prices.length === 0) {
         return null;
     }
-    
-    // Determine if stock is up or down overall
-    const firstPrice = history.prices[0];
-    const lastPrice = history.prices[history.prices.length - 1];
-    const isPositive = lastPrice >= firstPrice;
-    
-    const chartColor = isPositive 
-        ? 'rgba(0, 200, 5, 1)' 
-        : 'rgba(255, 87, 87, 1)';
-    const gradientColor = isPositive
-        ? 'rgba(0, 200, 5, 0.1)'
-        : 'rgba(255, 87, 87, 0.1)';
-    
-    // Create gradient
-    const gradient = ctx.createLinearGradient(0, 0, 0, canvas.height);
-    gradient.addColorStop(0, gradientColor);
-    gradient.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    
-    const chart = new Chart(ctx, {
+
+    const isPositive = isUptrend(history.prices);
+    const palette = isPositive ? CHART_COLORS.up : CHART_COLORS.down;
+    const fontSize = chartFontSize();
+    const tickColor = '#8a96a3';
+    // Dense layouts (many stocks) have little room: draw a clean sparkline without axes
+    const sparkline = (stocksGrid.dataset.layout || '').includes('dense');
+
+    const chart = new Chart(canvas.getContext('2d'), {
         type: 'line',
         data: {
-            labels: history.timestamps.map(t => new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })),
+            labels: chartLabels(history),
             datasets: [{
                 data: history.prices,
-                borderColor: chartColor,
-                backgroundColor: gradient,
-                borderWidth: 2,
+                borderColor: palette.line,
+                // Gradient is built from the live chart area so it follows resizes
+                backgroundColor: (context) => {
+                    const { ctx, chartArea } = context.chart;
+                    if (!chartArea) return palette.fill;
+                    const gradient = ctx.createLinearGradient(0, chartArea.top, 0, chartArea.bottom);
+                    gradient.addColorStop(0, palette.fill);
+                    gradient.addColorStop(1, 'rgba(0, 0, 0, 0)');
+                    return gradient;
+                },
+                borderWidth: 2.5,
                 fill: true,
-                tension: 0.4,
+                // Monotone interpolation never overshoots the data points,
+                // so the line cannot suggest a dip or spike that did not happen
+                cubicInterpolationMode: 'monotone',
                 pointRadius: 0,
-                pointHoverRadius: 4,
-                pointHoverBackgroundColor: chartColor,
+                pointHoverRadius: 5,
+                pointHoverBackgroundColor: palette.line,
                 pointHoverBorderColor: '#ffffff',
                 pointHoverBorderWidth: 2,
             }]
@@ -128,307 +191,243 @@ function createChart(canvas, stock) {
         options: {
             responsive: true,
             maintainAspectRatio: false,
+            layout: { padding: { top: 6, right: 2 } },
             plugins: {
-                legend: {
-                    display: false
-                },
+                legend: { display: false },
                 tooltip: {
                     mode: 'index',
                     intersect: false,
-                    backgroundColor: 'rgba(26, 31, 36, 0.95)',
+                    backgroundColor: 'rgba(18, 24, 33, 0.96)',
                     titleColor: '#ffffff',
-                    bodyColor: '#b8b8b8',
-                    borderColor: 'rgba(255, 255, 255, 0.1)',
+                    bodyColor: '#b7c2cf',
+                    borderColor: 'rgba(255, 255, 255, 0.12)',
                     borderWidth: 1,
                     padding: 12,
+                    titleFont: { size: fontSize },
+                    bodyFont: { size: fontSize },
                     displayColors: false,
                     callbacks: {
-                        label: function(context) {
-                            return '$' + context.parsed.y.toFixed(2);
-                        }
+                        label: (context) => '$' + context.parsed.y.toFixed(2)
                     }
                 }
             },
             scales: {
                 x: {
-                    display: true,
-                    grid: {
-                        display: false,
-                        drawBorder: false
-                    },
+                    display: !sparkline,
+                    grid: { display: false },
+                    border: { display: false },
                     ticks: {
-                        color: '#6e7175',
-                        font: {
-                            size: 10
-                        },
+                        color: tickColor,
+                        font: { size: fontSize },
                         maxRotation: 0,
                         autoSkipPadding: 20
                     }
                 },
                 y: {
-                    display: true,
+                    display: !sparkline,
                     position: 'right',
-                    grid: {
-                        color: 'rgba(255, 255, 255, 0.05)',
-                        drawBorder: false
-                    },
+                    grace: '10%',
+                    grid: { color: 'rgba(255, 255, 255, 0.05)' },
+                    border: { display: false },
                     ticks: {
-                        color: '#6e7175',
-                        font: {
-                            size: 10
-                        },
-                        callback: function(value) {
-                            return '$' + value.toFixed(0);
-                        }
+                        color: tickColor,
+                        font: { size: fontSize },
+                        maxTicksLimit: 4,
+                        // Cheap stocks need decimals or neighbouring ticks look identical
+                        callback: (value) => '$' + (Math.abs(value) >= 100 ? value.toFixed(0) : value.toFixed(2))
                     }
                 }
             },
-            interaction: {
-                intersect: false,
-                mode: 'index'
-            }
+            interaction: { intersect: false, mode: 'index' }
         }
     });
-    
+    chart.$trend = isPositive;
     return chart;
+}
+
+// Refresh a chart in place (no flicker); rebuild only if the trend colour flips
+function refreshChart(canvas, stock) {
+    const existing = charts[stock.ticker];
+    const prices = stock.history.prices;
+    if (existing && existing.$trend === isUptrend(prices)) {
+        existing.data.labels = chartLabels(stock.history);
+        existing.data.datasets[0].data = prices;
+        existing.update();
+        return;
+    }
+    if (existing) existing.destroy();
+    charts[stock.ticker] = createChart(canvas, stock);
+}
+
+function hasHistory(stock) {
+    return Boolean(stock.history && stock.history.prices && stock.history.prices.length > 0);
+}
+
+// A quote the server could not load comes back with an `error` flag
+function isErrored(stock) {
+    return Boolean(stock.error);
+}
+
+// Cards are rebuilt from scratch whenever this changes (ticker, error state, chart availability)
+function cardSignature(stock) {
+    return `${stock.ticker}|${isErrored(stock) ? 'err' : 'ok'}|${hasHistory(stock) ? 'chart' : 'nochart'}`;
+}
+
+function changeHTML(stock) {
+    return `
+        <span class="change-pill">
+            <span class="change-arrow">${getArrowIcon(stock.change)}</span>
+            <span>${formatChange(stock.change)} (${formatPercentChange(stock.changePercent)})</span>
+        </span>
+        <span class="stock-session">Today</span>
+    `;
+}
+
+// Where the current price sits between the 52-week low and high
+function rangeHTML(stock) {
+    const m = stock.metrics || {};
+    const low = Number(m.yearLow);
+    const high = Number(m.yearHigh);
+    const price = Number(stock.price);
+    if (!(high > low) || !isFinite(price)) return '';
+    const pct = Math.min(100, Math.max(0, ((price - low) / (high - low)) * 100)).toFixed(1);
+    return `
+        <div class="detail-range">
+            <span class="detail-label">52-week range</span>
+            <div class="range-row">
+                <span class="range-val">$${formatPrice(low)}</span>
+                <div class="range-track" role="img" aria-label="Price is ${Math.round(pct)}% of the way from the 52-week low to the high">
+                    <span class="range-fill" style="width: ${pct}%"></span>
+                    <span class="range-marker" style="left: ${pct}%"></span>
+                </div>
+                <span class="range-val">$${formatPrice(high)}</span>
+            </div>
+        </div>`;
+}
+
+// Detail grid, in priority order (compact layouts only show the first few)
+function detailsHTML(stock) {
+    const m = stock.metrics || {};
+    const items = [
+        ['Open', `$${formatPrice(stock.open)}`],
+        ['High', `$${formatPrice(stock.high)}`],
+        ['Low', `$${formatPrice(stock.low)}`],
+        ['Prev Close', `$${formatPrice(stock.previousClose)}`],
+    ];
+    if (m.peRatio) items.push(['P/E Ratio', formatRatio(m.peRatio)]);
+    if (m.marketCap) items.push(['Mkt Cap', `$${formatLargeNumber(m.marketCap)}`]);
+    if (m.dividendYield) items.push(['Div Yield', formatPercentage(m.dividendYield)]);
+    if (m.eps) items.push(['EPS', `$${formatRatio(m.eps)}`]);
+    if (m.beta) items.push(['Beta', formatRatio(m.beta)]);
+
+    return items.map(([label, value]) => `
+        <div class="detail-item"><span class="detail-label">${label}</span><span class="detail-value">${value}</span></div>`
+    ).join('') + rangeHTML(stock);
 }
 
 // Create stock card HTML
 function createStockCard(stock) {
-    const cardClass = getCardClass(stock.change);
-    const arrow = getArrowIcon(stock.change);
-    const hasHistory = stock.history && stock.history.prices && stock.history.prices.length > 0;
-    
-    return `
-        <div class="stock-card ${cardClass}" data-ticker="${stock.ticker}">
+    const errored = isErrored(stock);
+    const name = stock.name || stock.ticker;
+    const header = (badge) => `
             <div class="stock-header">
-                <div>
+                <div class="stock-identity">
                     <div class="stock-ticker">${stock.ticker}</div>
-                    <div class="stock-name">${stock.name}</div>
+                    <div class="stock-name" title="${name}">${name}</div>
                 </div>
+                <div class="stock-badge">${badge}</div>
+            </div>`;
+
+    if (errored) {
+        return `
+        <article class="stock-card neutral errored" data-ticker="${stock.ticker}" data-sig="${cardSignature(stock)}">
+            ${header('No data')}
+            <div class="stock-price-row"><div class="stock-price">&mdash;</div></div>
+            <div class="stock-error-note">Couldn't load a quote for ${stock.ticker}. Check the symbol and your API key.</div>
+        </article>`;
+    }
+
+    return `
+        <article class="stock-card ${getCardClass(stock.change)}" data-ticker="${stock.ticker}" data-sig="${cardSignature(stock)}">
+            ${header(getChangeLabel(stock.change))}
+            <div class="stock-price-row">
+                <div class="stock-price" data-price="${stock.price}">$${formatPrice(stock.price)}</div>
             </div>
-            <div class="stock-price">$${formatPrice(stock.price)}</div>
-            <div class="stock-change">
-                <span class="change-arrow">${arrow}</span>
-                <span>${formatChange(stock.change)} (${formatPercentChange(stock.changePercent)})</span>
-            </div>
-            ${hasHistory ? `
+            <div class="stock-change">${changeHTML(stock)}</div>
+            ${hasHistory(stock) ? `
             <div class="stock-chart-container">
-                <canvas id="chart-${stock.ticker}" class="stock-chart"></canvas>
+                <canvas id="chart-${stock.ticker}" class="stock-chart" aria-label="${stock.ticker} 7 day price chart" role="img"></canvas>
             </div>
-            ` : ''}
-            <div class="stock-details">
-                <div class="detail-item">
-                    <span class="detail-label">Open</span>
-                    <span class="detail-value">$${formatPrice(stock.open)}</span>
-                </div>
-                <div class="detail-item">
-                    <span class="detail-label">High</span>
-                    <span class="detail-value">$${formatPrice(stock.high)}</span>
-                </div>
-                <div class="detail-item">
-                    <span class="detail-label">Low</span>
-                    <span class="detail-value">$${formatPrice(stock.low)}</span>
-                </div>
-                <div class="detail-item">
-                    <span class="detail-label">Prev Close</span>
-                    <span class="detail-value">$${formatPrice(stock.previousClose)}</span>
-                </div>
-                ${stock.metrics ? `
-                ${stock.metrics.peRatio ? `
-                <div class="detail-item">
-                    <span class="detail-label">P/E Ratio</span>
-                    <span class="detail-value">${formatRatio(stock.metrics.peRatio)}</span>
-                </div>
-                ` : ''}
-                ${stock.metrics.marketCap ? `
-                <div class="detail-item">
-                    <span class="detail-label">Market Cap</span>
-                    <span class="detail-value">$${formatLargeNumber(stock.metrics.marketCap)}</span>
-                </div>
-                ` : ''}
-                ${stock.metrics.dividendYield ? `
-                <div class="detail-item">
-                    <span class="detail-label">Dividend Yield</span>
-                    <span class="detail-value">${formatPercentage(stock.metrics.dividendYield)}</span>
-                </div>
-                ` : ''}
-                ${stock.metrics.eps ? `
-                <div class="detail-item">
-                    <span class="detail-label">EPS</span>
-                    <span class="detail-value">$${formatRatio(stock.metrics.eps)}</span>
-                </div>
-                ` : ''}
-                ${stock.metrics.beta ? `
-                <div class="detail-item">
-                    <span class="detail-label">Beta</span>
-                    <span class="detail-value">${formatRatio(stock.metrics.beta)}</span>
-                </div>
-                ` : ''}
-                ${stock.metrics.yearHigh ? `
-                <div class="detail-item">
-                    <span class="detail-label">52W High</span>
-                    <span class="detail-value">$${formatPrice(stock.metrics.yearHigh)}</span>
-                </div>
-                ` : ''}
-                ${stock.metrics.yearLow ? `
-                <div class="detail-item">
-                    <span class="detail-label">52W Low</span>
-                    <span class="detail-value">$${formatPrice(stock.metrics.yearLow)}</span>
-                </div>
-                ` : ''}
-                ` : ''}
+            ` : `
+            <div class="stock-chart-container empty">
+                <span>Chart unavailable</span>
             </div>
-        </div>
+            `}
+            <div class="stock-details">${detailsHTML(stock)}</div>
+        </article>
     `;
 }
 
-// Update stock card with animation
+// Flash the price briefly when it ticks up or down
+function flashPrice(el, previous, next) {
+    if (!isFinite(previous) || previous === next) return;
+    el.classList.remove('tick-up', 'tick-down');
+    void el.offsetWidth; // restart the animation if it is already running
+    el.classList.add(next > previous ? 'tick-up' : 'tick-down');
+}
+
+// Update an existing stock card in place
 function updateStockCard(stock) {
-    const card = document.querySelector(`[data-ticker="${stock.ticker}"]`);
-    if (!card) return;
-    
-    const priceElement = card.querySelector('.stock-price');
-    const changeElement = card.querySelector('.stock-change');
-    const detailValues = card.querySelectorAll('.detail-value');
-    
-    // Update card class
-    const newClass = getCardClass(stock.change);
-    card.className = `stock-card ${newClass}`;
-    
-    // Update price with animation
-    priceElement.style.transform = 'scale(1.05)';
-    priceElement.textContent = `$${formatPrice(stock.price)}`;
-    setTimeout(() => {
-        priceElement.style.transform = 'scale(1)';
-    }, 200);
-    
-    // Update change
-    const arrow = getArrowIcon(stock.change);
-    changeElement.innerHTML = `
-        <span class="change-arrow">${arrow}</span>
-        <span>${formatChange(stock.change)} (${formatPercentChange(stock.changePercent)})</span>
-    `;
-    
-    // Update chart if history data exists
-    if (stock.history) {
+    const card = document.querySelector(`.stock-card[data-ticker="${stock.ticker}"]`);
+    if (!card || isErrored(stock)) return;
+
+    card.className = `stock-card ${getCardClass(stock.change)}`;
+    const badge = card.querySelector('.stock-badge');
+    if (badge) badge.textContent = getChangeLabel(stock.change);
+
+    const priceEl = card.querySelector('.stock-price');
+    const previousPrice = parseFloat(priceEl.dataset.price);
+    priceEl.textContent = `$${formatPrice(stock.price)}`;
+    priceEl.dataset.price = stock.price;
+    flashPrice(priceEl, previousPrice, Number(stock.price));
+
+    card.querySelector('.stock-change').innerHTML = changeHTML(stock);
+
+    if (hasHistory(stock)) {
         const canvas = document.getElementById(`chart-${stock.ticker}`);
-        if (canvas) {
-            // Destroy old chart if exists
-            if (charts[stock.ticker]) {
-                charts[stock.ticker].destroy();
-            }
-            // Create new chart
-            charts[stock.ticker] = createChart(canvas, stock);
-        }
+        if (canvas) refreshChart(canvas, stock);
     }
-    
-    // Update details - this is complex, so we'll re-render the details section
+
     const detailsContainer = card.querySelector('.stock-details');
-    if (detailsContainer && stock.metrics) {
-        // Rebuild details section with updated metrics
-        const detailsHTML = `
-            <div class="detail-item">
-                <span class="detail-label">Open</span>
-                <span class="detail-value">$${formatPrice(stock.open)}</span>
-            </div>
-            <div class="detail-item">
-                <span class="detail-label">High</span>
-                <span class="detail-value">$${formatPrice(stock.high)}</span>
-            </div>
-            <div class="detail-item">
-                <span class="detail-label">Low</span>
-                <span class="detail-value">$${formatPrice(stock.low)}</span>
-            </div>
-            <div class="detail-item">
-                <span class="detail-label">Prev Close</span>
-                <span class="detail-value">$${formatPrice(stock.previousClose)}</span>
-            </div>
-            ${stock.metrics.peRatio ? `
-            <div class="detail-item">
-                <span class="detail-label">P/E Ratio</span>
-                <span class="detail-value">${formatRatio(stock.metrics.peRatio)}</span>
-            </div>
-            ` : ''}
-            ${stock.metrics.marketCap ? `
-            <div class="detail-item">
-                <span class="detail-label">Market Cap</span>
-                <span class="detail-value">$${formatLargeNumber(stock.metrics.marketCap)}</span>
-            </div>
-            ` : ''}
-            ${stock.metrics.dividendYield ? `
-            <div class="detail-item">
-                <span class="detail-label">Dividend Yield</span>
-                <span class="detail-value">${formatPercentage(stock.metrics.dividendYield)}</span>
-            </div>
-            ` : ''}
-            ${stock.metrics.eps ? `
-            <div class="detail-item">
-                <span class="detail-label">EPS</span>
-                <span class="detail-value">$${formatRatio(stock.metrics.eps)}</span>
-            </div>
-            ` : ''}
-            ${stock.metrics.beta ? `
-            <div class="detail-item">
-                <span class="detail-label">Beta</span>
-                <span class="detail-value">${formatRatio(stock.metrics.beta)}</span>
-            </div>
-            ` : ''}
-            ${stock.metrics.yearHigh ? `
-            <div class="detail-item">
-                <span class="detail-label">52W High</span>
-                <span class="detail-value">$${formatPrice(stock.metrics.yearHigh)}</span>
-            </div>
-            ` : ''}
-            ${stock.metrics.yearLow ? `
-            <div class="detail-item">
-                <span class="detail-label">52W Low</span>
-                <span class="detail-value">$${formatPrice(stock.metrics.yearLow)}</span>
-            </div>
-            ` : ''}
-        `;
-        detailsContainer.innerHTML = detailsHTML;
-    } else {
-        // Fallback to simple update if no metrics
-        const details = [
-            formatPrice(stock.open),
-            formatPrice(stock.high),
-            formatPrice(stock.low),
-            formatPrice(stock.previousClose)
-        ];
-        
-        detailValues.forEach((element, index) => {
-            if (element) element.textContent = `$${details[index]}`;
-        });
-    }
+    if (detailsContainer) detailsContainer.innerHTML = detailsHTML(stock);
+}
+
+// Card arrangement for a given number of stocks (see the layout notes in styles.css)
+function layoutFor(count) {
+    if (count === 2 || count === 3) return 'tall';
+    if (count >= 9) return 'wide dense';
+    return 'wide';
 }
 
 // Render all stocks
 function renderStocks(stocks) {
     if (!stocks || stocks.length === 0) {
-        stocksGrid.innerHTML = '<p style="text-align: center; color: var(--text-secondary); font-size: 1.2rem;">No stocks configured. Go to configuration to add tickers.</p>';
+        renderEmptyState();
+        updateSummary([]);
+        currentStocks = [];
         return;
     }
     
     // Set grid layout based on stock count
     stocksGrid.setAttribute('data-count', stocks.length);
+    stocksGrid.setAttribute('data-layout', layoutFor(stocks.length));
     
-    // Check if we need to re-render or just update
-    const existingTickers = Array.from(document.querySelectorAll('.stock-card')).map(
-        card => card.getAttribute('data-ticker')
-    ).filter(Boolean).sort();
-    const newTickers = stocks.map(stock => stock.ticker).sort();
-    
-    // Always re-render if ticker lists don't match exactly
-    const needsRerender = existingTickers.length !== newTickers.length ||
-                          JSON.stringify(existingTickers) !== JSON.stringify(newTickers);
-    
-    console.log('Render check:', {
-        existing: existingTickers,
-        new: newTickers,
-        needsRerender
-    });
-    
+    // Rebuild the grid when tickers, their order, or a card's state (error / chart) changed;
+    // otherwise just update the cards in place
+    const existingSigs = Array.from(document.querySelectorAll('.stock-card')).map(card => card.dataset.sig);
+    const newSigs = stocks.map(cardSignature);
+    const needsRerender = JSON.stringify(existingSigs) !== JSON.stringify(newSigs);
+
     if (needsRerender) {
         // Destroy all existing charts
         Object.values(charts).forEach(chart => {
@@ -456,6 +455,7 @@ function renderStocks(stocks) {
     }
     
     currentStocks = stocks;
+    updateSummary(stocks);
 }
 
 // Update market status
@@ -476,17 +476,10 @@ function updateMarketStatus(status) {
 // Update date and time
 function updateDateTime() {
     const now = new Date();
-    const options = {
-        weekday: 'long',
-        year: 'numeric',
-        month: 'long',
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-        hour12: true
-    };
-    dateTime.textContent = now.toLocaleString('en-US', options);
+    const time = now.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
+    const [clock, meridiem] = time.split(' ');
+    const date = now.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
+    dateTime.innerHTML = `<span class="clock-time">${clock}<small>${meridiem || ''}</small></span><span class="clock-date">${date}</span>`;
 }
 
 // Update weather
@@ -494,36 +487,32 @@ function updateWeather(weather) {
     if (!weather) return;
     
     weatherTemp.textContent = `${weather.temperature}°F`;
-    weatherCondition.textContent = weather.description || weather.condition;
+    weatherCondition.textContent = weather.description || weather.condition || 'Weather unavailable';
     
-    // Set weather icon (using emoji from server)
-    if (weather.icon) {
-        // If it's an emoji, display it as text
-        if (weather.icon.length <= 3) {
-            weatherIconImg.style.display = 'none';
-            const iconContainer = weatherIconImg.parentElement;
-            iconContainer.innerHTML = `<span style="font-size: 40px;">${weather.icon}</span>`;
+    // Set weather icon (emoji, or an image URL). Always look the container up fresh:
+    // a stale <img> reference used to throw here and abort the rest of handleUpdate.
+    if (weather.icon && weatherIconEl) {
+        if (/^(https?:)?\/\//.test(weather.icon) || weather.icon.startsWith('/')) {
+            weatherIconEl.innerHTML = '<img src="" alt="" />';
+            const img = weatherIconEl.querySelector('img');
+            img.src = weather.icon;
+            img.alt = weather.description || 'Weather';
         } else {
-            weatherIconImg.src = weather.icon;
-            weatherIconImg.alt = weather.description;
-            weatherIconImg.style.display = 'block';
+            weatherIconEl.innerHTML = `<span aria-hidden="true">${weather.icon}</span>`;
         }
     }
 }
 
 // Handle data update from server
 function handleUpdate(data) {
-    console.log('Received update:', {
-        stockCount: data.stocks?.length,
-        tickers: data.stocks?.map(s => s.ticker)
-    });
-    
     // Hide loading indicator
     loading.classList.add('hidden');
     
     // Update stocks
     if (data.stocks) {
         renderStocks(data.stocks);
+    } else {
+        updateSummary(currentStocks);
     }
     
     // Update weather
@@ -534,6 +523,10 @@ function handleUpdate(data) {
     // Update market status
     if (data.marketStatus) {
         updateMarketStatus(data.marketStatus);
+    }
+
+    if (lastUpdatedEl) {
+        lastUpdatedEl.textContent = formatTimestamp();
     }
 }
 
@@ -553,52 +546,35 @@ socket.on('disconnect', () => {
 socket.on('update', handleUpdate);
 
 socket.on('configChanged', () => {
-    console.log('Config changed event received - requesting update');
-    
     // Show a brief notification
     const notification = document.createElement('div');
-    notification.textContent = '🔄 Updating...';
+    notification.textContent = 'Updating dashboard...';
     notification.style.cssText = `
         position: fixed;
         top: 20px;
         right: 20px;
-        background: var(--accent-green);
-        color: var(--bg-primary);
-        padding: 1rem 1.5rem;
-        border-radius: 8px;
+        background: rgba(18,24,33,0.96);
+        color: var(--text-primary);
+        padding: 0.85rem 1rem;
+        border-radius: 10px;
         font-weight: 600;
+        font-size: 0.9rem;
         z-index: 10000;
-        animation: slideIn 0.3s ease;
-        box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
+        border: 1px solid rgba(255,255,255,0.12);
+        box-shadow: 0 10px 30px rgba(0,0,0,0.4);
+        backdrop-filter: blur(8px);
     `;
     document.body.appendChild(notification);
     
-    // Request immediate update when config changes
-    // The server will send the update automatically, but we also request it
     socket.emit('requestUpdate');
     
-    // Also set a timeout to show error if update doesn't come
-    const updateTimeout = setTimeout(() => {
-        notification.textContent = '⚠️ Update delayed...';
-        notification.style.background = 'var(--accent-red)';
-    }, 5000);
-    
-    // Remove notification after update (or timeout)
     const removeNotification = () => {
-        clearTimeout(updateTimeout);
-        notification.style.animation = 'slideOut 0.3s ease';
-        setTimeout(() => notification.remove(), 300);
+        notification.style.opacity = '0';
+        notification.style.transition = 'opacity 0.2s ease';
+        setTimeout(() => notification.remove(), 200);
     };
-    
-    // Listen for next update to remove notification
-    const oneTimeUpdateHandler = () => {
-        removeNotification();
-        socket.off('update', oneTimeUpdateHandler);
-    };
-    socket.once('update', oneTimeUpdateHandler);
-    
-    // Fallback timeout
-    setTimeout(removeNotification, 10000);
+    socket.once('update', removeNotification);
+    setTimeout(removeNotification, 4000);
 });
 
 socket.on('connect_error', (error) => {
